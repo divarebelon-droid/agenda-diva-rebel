@@ -171,6 +171,18 @@ body {
   text-transform: uppercase;
 }
 
+/* Loading: nunca mostrar horários como "ocupados" antes da sincronização terminar */
+.slot.loading {
+  background: linear-gradient(90deg, #f1f1f1 25%, #f7f7f7 50%, #f1f1f1 75%);
+  background-size: 200% 100%;
+  animation: slotLoading 1.4s ease-in-out infinite;
+  cursor: wait;
+}
+@keyframes slotLoading {
+  from { background-position: 200% 0; }
+  to   { background-position: -200% 0; }
+}
+
 /* Booked */
 .slot.booked {
   background: var(--booked-bg);
@@ -876,10 +888,12 @@ function renderCal() {
         sl.title = `${bk.name}${bk.note?' — '+bk.note:''} — Clique para cancelar`;
         const bkStart = new Date(bk.startTs !== undefined ? bk.startTs : new Date(bkKey).getTime());
         sl.onclick = () => askCancel(bkKey, bk, bkStart);
-      } else if (oc || !syncHealthy || past) {
+      } else if (!syncHealthy) {
+        sl.className = 'slot loading';
+        sl.title = 'Indisponível enquanto a agenda sincroniza';
+      } else if (oc || past) {
         sl.className = 'slot busy';
-        if (!syncHealthy) sl.title = 'Indisponível enquanto a agenda sincroniza';
-        else if (past) sl.title = 'Este horário já passou';
+        if (past) sl.title = 'Este horário já passou';
       } else {
         sl.className = 'slot avail';
         sl.onclick = () => openBook(d);
@@ -1089,3 +1103,4 @@ window.addEventListener('DOMContentLoaded', () => {
 </script>
 </body>
 </html>
+
