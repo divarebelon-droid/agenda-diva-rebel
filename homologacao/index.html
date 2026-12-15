@@ -97,6 +97,7 @@ button.brand-mark{border:0;padding:0;cursor:pointer}.brand-mark img{width:100%;h
     <p>Primeiro confirmamos a identidade com escopo somente de e-mail. Somente a administradora segue para o painel e para os escopos de leitura necess&aacute;rios.</p>
     <p class="auth-note">A conta babadosdaaline@gmail.com confirma apenas a identidade. Ela nao recebe escopos de Gmail, Drive ou Agenda nem acesso aos dados privados da administradora.</p>
     <button id="t015GoogleLogin" class="auth-button" type="button">Entrar como administradora</button>
+    <button id="t015ContinueAdmin" class="auth-button" type="button" hidden>Continuar com o acesso já autorizado</button>
     <button id="t015IdentityOnly" class="auth-button" type="button">Validar identidade da conta de teste</button>
     <div id="t015AuthError" class="auth-error" role="status" aria-live="polite"></div>
   </div>
@@ -106,18 +107,20 @@ button.brand-mark{border:0;padding:0;cursor:pointer}.brand-mark img{width:100%;h
   const CLIENT_ID="223826478338-re8ojprjfebse8vilmd13j1mmhbuspvu.apps.googleusercontent.com";
   const DEPLOYMENT_ID="AKfycbzQof91PFUrB-DEdXfstMu8tS98M40kbg6md84-Y-5RQDVJvHfrX8-IqnaEmTD0EhGMlA";
   const IDENTITY_DEPLOYMENT_ID="AKfycbzHdYfXfpEkgcicQx7qjfvuQXwowecZ8-Q2NRRD9eDc7Ii6dkXQ5LICxO24pmkQPcd7";
-  const SCOPE="openid email https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/script.external_request";
+  const SCOPE="https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/script.external_request";
   const runUrl='https://script.googleapis.com/v1/scripts/'+DEPLOYMENT_ID+':run';
   const identityRunUrl='https://script.googleapis.com/v1/scripts/'+IDENTITY_DEPLOYMENT_ID+':run';
   const nativeFetch=window.fetch.bind(window);
   const gate=document.getElementById('t015AuthGate');
   const shell=document.querySelector('.app-shell');
   const errorBox=document.getElementById('t015AuthError');
+  const continueAdmin=document.getElementById('t015ContinueAdmin');
   let accessToken='';
   let expiresAt=0;
   let tokenClient=null;
   let identityClient=null;
   let identityIntent='admin';
+  let adminIdentityVerified=false;
   let busy=false;
   let bootResolved=false;
   const readyResolve=[];
@@ -185,24 +188,34 @@ button.brand-mark{border:0;padding:0;cursor:pointer}.brand-mark img{width:100%;h
     if(busy)return;busy=true;identityIntent=intent;errorBox.textContent='Confirmando a identidade com escopo somente de e-mail...';
     if(!window.google?.accounts?.oauth2){busy=false;errorBox.textContent='O login do Google ainda est? carregando. Tente novamente em alguns segundos.';return;}
     if(!identityClient)identityClient=google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:'https://www.googleapis.com/auth/userinfo.email',include_granted_scopes:false,prompt:'select_account',callback:async response=>{
+      const intent=identityIntent;
       busy=false;
       if(response.error||!response.access_token){errorBox.textContent='A valida??o de identidade n?o foi conclu?da.';return;}
       try{
         const email=await identityProbe(response.access_token);
-        if(identityIntent==='test'){
+        if(intent==='test'){
           if(email!=='babadosdaaline@gmail.com')throw new Error('A conta selecionada n?o ? a conta de teste autorizada.');
           errorBox.textContent='Identidade confirmada. A conta de teste n?o acessa o painel privado nem recebe permiss?es de Gmail, Drive ou Agenda.';
           return;
         }
         if(email!=='divarebel.on@gmail.com')throw new Error('A ?rea do painel ? restrita a divarebel.on@gmail.com. Nenhum escopo de dados foi solicitado.');
-        startAdminDataAuth();
+        adminIdentityVerified=true;
+        continueAdmin.hidden=false;
+        document.getElementById('t015GoogleLogin').hidden=true;
+        document.getElementById('t015IdentityOnly').hidden=true;
+        errorBox.textContent='Identidade da administradora confirmada pelo servidor. Clique em “Continuar com o acesso já autorizado” para abrir a sessão. Nenhuma permissão nova será aceita automaticamente.';
       }catch(error){errorBox.textContent=error.message;}
     }});
     identityClient.requestAccessToken({prompt:'select_account'});
   }
   function startAdminDataAuth(){
+    if(!adminIdentityVerified){errorBox.textContent='Confirme primeiro a identidade da administradora.';return;}
+    if(busy)return;
+    busy=true;
+    errorBox.textContent='Validando o acesso autorizado da administradora...';
     if(!tokenClient)tokenClient=google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:SCOPE,include_granted_scopes:true,prompt:'',callback:response=>{
-      if(response.error||!response.access_token){errorBox.textContent='A autoriza??o de leitura da administradora n?o foi conclu?da.';return;}
+      busy=false;
+      if(response.error||!response.access_token){errorBox.textContent='O Google nao concluiu o acesso autorizado ('+(response.error||'token ausente')+'). Nenhum dado foi consultado.';continueAdmin.hidden=false;return;}
       finishLogin(response.access_token,response.expires_in);
     }});
     tokenClient.requestAccessToken({prompt:''});
@@ -210,6 +223,7 @@ button.brand-mark{border:0;padding:0;cursor:pointer}.brand-mark img{width:100%;h
   function startLogin(){requestIdentity('admin');}
   function startIdentityTest(){requestIdentity('test');}
   document.getElementById('t015GoogleLogin').addEventListener('click',startLogin);
+  continueAdmin.addEventListener('click',startAdminDataAuth);
   document.getElementById('t015IdentityOnly').addEventListener('click',startIdentityTest);
   const logout=document.createElement('button');logout.className='icon-button';logout.type='button';logout.id='t015Logout';logout.textContent='Sair';logout.setAttribute('aria-label','Encerrar sessão da homologação');
   logout.addEventListener('click',()=>{accessToken='';expiresAt=0;try{localStorage.removeItem('devil-agenda-email');}catch(e){};if(shell)shell.hidden=true;document.getElementById('viewRoot').replaceChildren();showGate('Sessão encerrada neste navegador.');});
