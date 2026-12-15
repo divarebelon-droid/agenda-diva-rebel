@@ -96,7 +96,8 @@ button.brand-mark{border:0;padding:0;cursor:pointer}.brand-mark img{width:100%;h
     <h1>Meu Dia — Aline</h1>
     <p>Entre com sua conta Google autorizada. O servidor identifica a conta em cada chamada e aplica as permissões no backend.</p>
     <p class="auth-note">Esta homologação está em modo somente leitura. A conta de teste não acessa ClickUp, WhatsApp nem o calendário privado da administradora.</p>
-    <button id="t015GoogleLogin" class="auth-button" type="button">Entrar escolhendo a conta Google</button>
+    <button id="t015GoogleLogin" class="auth-button" type="button">Entrar como administradora</button>
+    <button id="t015IdentityOnly" class="auth-button" type="button">Validar identidade da conta de teste</button>
     <div id="t015AuthError" class="auth-error" role="status" aria-live="polite"></div>
   </div>
 </section>
@@ -113,6 +114,7 @@ button.brand-mark{border:0;padding:0;cursor:pointer}.brand-mark img{width:100%;h
   let accessToken='';
   let expiresAt=0;
   let tokenClient=null;
+  let identityClient=null;
   let busy=false;
   let bootResolved=false;
   const readyResolve=[];
@@ -178,6 +180,25 @@ button.brand-mark{border:0;padding:0;cursor:pointer}.brand-mark img{width:100%;h
     tokenClient.requestAccessToken({prompt:'select_account'});
   }
   document.getElementById('t015GoogleLogin').addEventListener('click',startLogin);
+  function startIdentityTest(){
+    if(busy)return;busy=true;errorBox.textContent='Validando somente a identidade da conta de teste...';
+    if(!window.google?.accounts?.oauth2){busy=false;errorBox.textContent='O login do Google ainda est? carregando. Tente novamente em alguns segundos.';return;}
+    if(!identityClient)identityClient=google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:'https://www.googleapis.com/auth/userinfo.email',include_granted_scopes:false,prompt:'select_account',callback:async response=>{
+      busy=false;
+      if(response.error||!response.access_token){errorBox.textContent='A valida??o de identidade n?o foi conclu?da.';return;}
+      try{
+        const status=await execute('/api/status','GET',{},response.access_token);
+        const email=String(status?.accounts?.[0]?.email||'').toLowerCase();
+        if(email!=='babadosdaaline@gmail.com'||status.access!=='identity_only_test')throw new Error('A conta selecionada n?o ? a conta de teste isolada.');
+        let denied=false;
+        try{await execute('/api/agenda?date=2026-12-07','GET',{},response.access_token);}catch(error){denied=/somente ? confirma??o de identidade/.test(error.message);}
+        if(!denied)throw new Error('O servidor n?o confirmou o bloqueio dos dados privados.');
+        errorBox.textContent='Identidade confirmada no backend; acesso aos dados privados negado. Nenhum escopo de Gmail, Drive ou Agenda foi solicitado.';
+      }catch(error){errorBox.textContent='Teste de identidade isolada n?o conclu?do: '+error.message;}
+    }});
+    identityClient.requestAccessToken({prompt:'select_account'});
+  }
+  document.getElementById('t015IdentityOnly').addEventListener('click',startIdentityTest);
   const logout=document.createElement('button');logout.className='icon-button';logout.type='button';logout.id='t015Logout';logout.textContent='Sair';logout.setAttribute('aria-label','Encerrar sessão da homologação');
   logout.addEventListener('click',()=>{accessToken='';expiresAt=0;try{localStorage.removeItem('devil-agenda-email');}catch(e){};if(shell)shell.hidden=true;document.getElementById('viewRoot').replaceChildren();showGate('Sessão encerrada neste navegador.');});
   document.querySelector('.top-actions')?.append(logout);
@@ -901,4 +922,3 @@ setInterval(() => {
 applyAgendaTheme();</script>
 </body>
 </html>
-
