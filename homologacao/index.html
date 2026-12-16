@@ -106,10 +106,8 @@ button.brand-mark{border:0;padding:0;cursor:pointer}.brand-mark img{width:100%;h
 (()=>{
   const CLIENT_ID="223826478338-re8ojprjfebse8vilmd13j1mmhbuspvu.apps.googleusercontent.com";
   const DEPLOYMENT_ID="AKfycbzQof91PFUrB-DEdXfstMu8tS98M40kbg6md84-Y-5RQDVJvHfrX8-IqnaEmTD0EhGMlA";
-  const IDENTITY_DEPLOYMENT_ID="AKfycbzHdYfXfpEkgcicQx7qjfvuQXwowecZ8-Q2NRRD9eDc7Ii6dkXQ5LICxO24pmkQPcd7";
   const SCOPE="https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/script.external_request";
   const runUrl='https://script.googleapis.com/v1/scripts/'+DEPLOYMENT_ID+':run';
-  const identityRunUrl='https://script.googleapis.com/v1/scripts/'+IDENTITY_DEPLOYMENT_ID+':run';
   const nativeFetch=window.fetch.bind(window);
   const gate=document.getElementById('t015AuthGate');
   const shell=document.querySelector('.app-shell');
@@ -119,12 +117,32 @@ button.brand-mark{border:0;padding:0;cursor:pointer}.brand-mark img{width:100%;h
   let expiresAt=0;
   let tokenClient=null;
   let identityClient=null;
-  let identityIntent='admin';
+  let authAttempt=0;
+  let authWatchdog=0;
   let adminIdentityVerified=false;
   let busy=false;
   let bootResolved=false;
   const readyResolve=[];
   window.__T015_AUTH_READY__=new Promise(resolve=>readyResolve.push(resolve));
+  function clearAuthWatchdog(){if(authWatchdog){clearTimeout(authWatchdog);authWatchdog=0;}}
+  function armAuthWatchdog(attempt,message,timeoutMs=60000){
+    clearAuthWatchdog();
+    authWatchdog=setTimeout(()=>{
+      if(attempt!==authAttempt)return;
+      authAttempt++;busy=false;
+      if(adminIdentityVerified)continueAdmin.hidden=false;
+      errorBox.textContent=message;
+    },timeoutMs);
+  }
+  async function fetchWithTimeout(url,options,timeoutMs,label){
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),timeoutMs);
+    try{return await nativeFetch(url,{...options,signal:controller.signal});}
+    catch(error){
+      if(error&&error.name==='AbortError')throw new Error(label+' excedeu '+Math.ceil(timeoutMs/1000)+' segundos. Tente novamente.');
+      throw error;
+    }finally{clearTimeout(timer);}
+  }
   function showGate(message=''){
     accessToken=''; expiresAt=0;
     if(shell) shell.hidden=true;
@@ -141,7 +159,7 @@ button.brand-mark{border:0;padding:0;cursor:pointer}.brand-mark img{width:100%;h
   }
   async function execute(path,method='GET',payload={},token=accessToken){
     if(!token)throw new Error('Faça login para carregar os dados autorizados.');
-    const response=await nativeFetch(runUrl,{method:'POST',cache:'no-store',headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({function:'apiBridge',parameters:[path,method,payload],devMode:false})});
+    const response=await fetchWithTimeout(runUrl,{method:'POST',cache:'no-store',headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({function:'apiBridge',parameters:[path,method,payload],devMode:false})},90000,'A comunicação com o backend');
     const envelope=await response.json().catch(()=>({}));
     if(!response.ok||envelope.error){
       const message=envelope.error?.details?.map(x=>x.errorMessage||'').filter(Boolean).join('\n')||envelope.error?.message||('Apps Script respondeu HTTP '+response.status);
@@ -175,52 +193,55 @@ button.brand-mark{border:0;padding:0;cursor:pointer}.brand-mark img{width:100%;h
       setTimeout(expireSession,left);
     }).catch(error=>{showGate('O servidor recusou o acesso: '+error.message);});
   }
-  function identityProbe(token){
-    return nativeFetch(identityRunUrl,{method:'POST',cache:'no-store',headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({function:'t014IdentityProbe',parameters:[],devMode:false})}).then(async response=>{
-      const envelope=await response.json().catch(()=>({}));
-      if(!response.ok||envelope.error)throw new Error(envelope.error?.message||('Valida??o de identidade HTTP '+response.status));
-      const result=envelope.response?.result;
-      if(envelope.done!==true||!result?.ok||!result.email)throw new Error('O servidor n?o confirmou uma identidade autorizada.');
-      return String(result.email).toLowerCase();
-    });
+  async function identityProbe(token){
+    const response=await fetchWithTimeout('https://www.googleapis.com/oauth2/v3/userinfo',{method:'GET',cache:'no-store',headers:{'Authorization':'Bearer '+token}},15000,'A verificação de identidade do Google');
+    const profile=await response.json().catch(()=>({}));
+    if(!response.ok||!profile.email||profile.email_verified!==true)throw new Error('O Google não confirmou uma conta verificada (HTTP '+response.status+'). Nenhum dado do painel foi consultado.');
+    return String(profile.email).trim().toLowerCase();
   }
   function requestIdentity(intent){
-    if(busy)return;busy=true;identityIntent=intent;errorBox.textContent='Confirmando a identidade com escopo somente de e-mail...';
-    if(!window.google?.accounts?.oauth2){busy=false;errorBox.textContent='O login do Google ainda est? carregando. Tente novamente em alguns segundos.';return;}
-    if(!identityClient)identityClient=google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:'https://www.googleapis.com/auth/userinfo.email',include_granted_scopes:false,prompt:'select_account',callback:async response=>{
-      const intent=identityIntent;
-      busy=false;
-      if(response.error||!response.access_token){errorBox.textContent='A valida??o de identidade n?o foi conclu?da.';return;}
+    if(busy)return;busy=true;errorBox.textContent='Confirmando a identidade com escopo somente de e-mail...';
+    if(!window.google?.accounts?.oauth2){busy=false;errorBox.textContent='O login do Google ainda está carregando. Tente novamente em alguns segundos.';return;}
+    const attempt=++authAttempt;
+    identityClient=google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:'https://www.googleapis.com/auth/userinfo.email',include_granted_scopes:false,prompt:'select_account',callback:async response=>{
+      if(attempt!==authAttempt)return;
+      clearAuthWatchdog();busy=false;
+      if(response.error||!response.access_token){errorBox.textContent='A validação de identidade não foi concluída ('+(response.error||'token ausente')+').';return;}
       try{
         const email=await identityProbe(response.access_token);
+        if(attempt!==authAttempt)return;
         if(intent==='test'){
-          if(email!=='babadosdaaline@gmail.com')throw new Error('A conta selecionada n?o ? a conta de teste autorizada.');
-          errorBox.textContent='Identidade confirmada. A conta de teste n?o acessa o painel privado nem recebe permiss?es de Gmail, Drive ou Agenda.';
+          if(email!=='babadosdaaline@gmail.com')throw new Error('A conta selecionada não é a conta de teste autorizada.');
+          errorBox.textContent='Identidade confirmada. A conta de teste não acessa o painel privado nem recebe permissões de Gmail, Drive ou Agenda.';
           return;
         }
-        if(email!=='divarebel.on@gmail.com')throw new Error('A ?rea do painel ? restrita a divarebel.on@gmail.com. Nenhum escopo de dados foi solicitado.');
+        if(email!=='divarebel.on@gmail.com')throw new Error('A área do painel é restrita a divarebel.on@gmail.com. Nenhum escopo de dados foi solicitado.');
         adminIdentityVerified=true;
         continueAdmin.hidden=false;
         document.getElementById('t015GoogleLogin').hidden=true;
         document.getElementById('t015IdentityOnly').hidden=true;
-        errorBox.textContent='Identidade da administradora confirmada pelo servidor. Clique em “Continuar com o acesso já autorizado” para abrir a sessão. Nenhuma permissão nova será aceita automaticamente.';
-      }catch(error){errorBox.textContent=error.message;}
+        errorBox.textContent='Identidade da administradora confirmada pelo Google. Clique em “Continuar com o acesso já autorizado” para validar a sessão no backend.';
+      }catch(error){if(attempt===authAttempt)errorBox.textContent=error.message;}
     }});
-    identityClient.requestAccessToken({prompt:'select_account'});
+    armAuthWatchdog(attempt,'O Google não concluiu a seleção da conta em 60 segundos. Tente novamente; nenhum dado foi consultado.');
+    try{identityClient.requestAccessToken({prompt:'select_account'});}
+    catch(error){clearAuthWatchdog();busy=false;errorBox.textContent='Não foi possível abrir o seletor do Google: '+error.message;}
   }
   function startAdminDataAuth(){
     if(!adminIdentityVerified){errorBox.textContent='Confirme primeiro a identidade da administradora.';return;}
     if(busy)return;
-    busy=true;
-    errorBox.textContent='Validando o acesso autorizado da administradora...';
-    if(!tokenClient)tokenClient=google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:SCOPE,include_granted_scopes:true,prompt:'',callback:response=>{
-      busy=false;
-      if(response.error||!response.access_token){errorBox.textContent='O Google nao concluiu o acesso autorizado ('+(response.error||'token ausente')+'). Nenhum dado foi consultado.';continueAdmin.hidden=false;return;}
+    busy=true;errorBox.textContent='Validando o acesso autorizado da administradora...';
+    const attempt=++authAttempt;
+    tokenClient=google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:SCOPE,include_granted_scopes:true,prompt:'',callback:response=>{
+      if(attempt!==authAttempt)return;
+      clearAuthWatchdog();busy=false;
+      if(response.error||!response.access_token){errorBox.textContent='O Google não concluiu o acesso já autorizado ('+(response.error||'token ausente')+'). Nenhum dado foi consultado.';continueAdmin.hidden=false;return;}
       finishLogin(response.access_token,response.expires_in);
     }});
-    tokenClient.requestAccessToken({prompt:''});
-  }
-  function startLogin(){requestIdentity('admin');}
+    armAuthWatchdog(attempt,'A autorização não foi concluída em 60 segundos. Nenhum dado foi consultado; tente novamente.');
+    try{tokenClient.requestAccessToken({prompt:''});}
+    catch(error){clearAuthWatchdog();busy=false;continueAdmin.hidden=false;errorBox.textContent='Não foi possível retomar a sessão autorizada: '+error.message;}
+  }  function startLogin(){requestIdentity('admin');}
   function startIdentityTest(){requestIdentity('test');}
   document.getElementById('t015GoogleLogin').addEventListener('click',startLogin);
   continueAdmin.addEventListener('click',startAdminDataAuth);
